@@ -1,0 +1,13 @@
+@import "tailwindcss";
+
+/* 기본 스타일 설정 */
+body {
+  margin: 0;
+  min-height: 100vh;
+  background-color: #f3f4f6;
+}
+
+#root {
+  width: 100%;
+  min-height: 100vh;
+}
