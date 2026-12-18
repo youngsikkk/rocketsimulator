@@ -1,219 +1,137 @@
+import { useState } from 'react'
 import {
-  LineChart,
-  Line,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  ReferenceLine,
-} from 'recharts';
-import type { SimulationDataPoint, SimulationResults } from '../types/rocket';
+  CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer,
+  Scatter, ScatterChart, Tooltip, XAxis, YAxis,
+} from 'recharts'
+import type { SimulationDataPoint, SimulationResults } from '../types/rocket'
 
-interface SimulationChartProps {
-  data: SimulationDataPoint[];
-  results: SimulationResults | null;
+interface ChartProps {
+  data: SimulationDataPoint[]
+  results: SimulationResults
 }
 
-/**
- * 시뮬레이션 차트 컴포넌트
- *
- * Recharts 라이브러리를 사용하여 고도-시간 및 속도-시간 그래프를 표시합니다.
- * 2개의 차트를 가로로 배치하여 공간 효율성을 높입니다.
- */
-export function SimulationChart({ data, results }: SimulationChartProps) {
-  // 데이터가 없을 때 안내 메시지 표시
-  if (data.length === 0) {
-    return (
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="bg-white rounded-lg shadow-md p-4 h-48 flex items-center justify-center">
-          <div className="text-center text-gray-400 text-sm">
-            <p>🎯 궤적 그래프</p>
-            <p className="text-xs mt-1">시뮬레이션 실행 후 표시됩니다</p>
-          </div>
-        </div>
-        <div className="bg-white rounded-lg shadow-md p-4 h-48 flex items-center justify-center">
-          <div className="text-center text-gray-400 text-sm">
-            <p>📈 고도 그래프</p>
-            <p className="text-xs mt-1">시뮬레이션 실행 후 표시됩니다</p>
-          </div>
-        </div>
-        <div className="bg-white rounded-lg shadow-md p-4 h-48 flex items-center justify-center">
-          <div className="text-center text-gray-400 text-sm">
-            <p>📉 속도 그래프</p>
-            <p className="text-xs mt-1">시뮬레이션 실행 후 표시됩니다</p>
-          </div>
-        </div>
-      </div>
-    );
+function tick(value: number) {
+  return String(Number(value.toPrecision(4)))
+}
+
+// 1, 2, 5 단위로 간격을 잡아 원점과 짧은 음수 구간도 읽을 수 있게 한다.
+function horizontalAxis(data: SimulationDataPoint[], key: 'x' | 'wind') {
+  let min = 0
+  let max = 0
+  for (const point of data) {
+    min = Math.min(min, point[key])
+    max = Math.max(max, point[key])
   }
+  if (min === max) return [-1, -0.5, 0, 0.5, 1]
+  const target = (max - min) / 5
+  const scale = 10 ** Math.floor(Math.log10(target))
+  const step = (target <= scale ? 1 : target <= 2 * scale ? 2 : target <= 5 * scale ? 5 : 10) * scale
+  const ticks: number[] = []
+  for (let i = Math.floor(min / step); i <= Math.ceil(max / step); i++) ticks.push(i * step)
+  return ticks
+}
 
-  // 그래프에 표시할 데이터 샘플링 (성능 최적화)
-  const sampledData = data.length > 300
-    ? data.filter((_, index) => index % Math.ceil(data.length / 300) === 0)
-    : data;
+function PlotTooltip({ active, payload }: {
+  active?: boolean
+  payload?: ReadonlyArray<{ payload?: SimulationDataPoint }>
+}) {
+  const p = payload?.[0]?.payload
+  if (!active || !p) return null
+  return <div className="plot-tooltip">
+    <b>{p.time.toFixed(2)}초</b>
+    <p>위치 x {p.x.toFixed(2)} m</p>
+    <p>고도 {p.altitude.toFixed(2)} m</p>
+    <p>속력 {p.velocity.toFixed(2)} m/s</p>
+    <p>수직 속도 {p.vy.toFixed(2)} m/s</p>
+    <p>추력 {p.thrust.toFixed(2)} N</p>
+    <p>피치각 {(p.pitch * 180 / Math.PI).toFixed(1)}°</p>
+    <p>수평풍 {p.wind.toFixed(2)} m/s</p>
+  </div>
+}
 
-  // 시간 기반 툴팁
-  const TimeTooltip = ({ active, payload, label }: {
-    active?: boolean;
-    payload?: Array<{ value: number; name: string; color: string }>;
-    label?: number;
-  }) => {
-    if (active && payload && payload.length) {
-      return (
-        <div className="bg-white/95 px-2 py-1 border border-gray-200 rounded shadow text-xs">
-          <span className="text-gray-600">{label?.toFixed(1)}s: </span>
-          <span style={{ color: payload[0].color }} className="font-medium">
-            {payload[0].value.toFixed(1)}
-            {payload[0].name === '고도' ? 'm' : 'm/s'}
-          </span>
-        </div>
-      );
-    }
-    return null;
-  };
+const margin = { left: 0, top: 8, right: 14, bottom: 4 }
+const timePlots = [
+  { key: 'altitude', title: '고도', unit: 'm', color: '#1966d2' },
+  { key: 'velocity', title: '지면 기준 속력', unit: 'm/s', color: '#d45326' },
+] as const
 
-  // 궤적 툴팁
-  const TrajectoryTooltip = ({ active, payload }: {
-    active?: boolean;
-    payload?: Array<{ value: number; name: string; payload: SimulationDataPoint }>;
-  }) => {
-    if (active && payload && payload.length && payload[0].payload) {
-      const point = payload[0].payload;
-      return (
-        <div className="bg-white/95 px-2 py-1 border border-gray-200 rounded shadow text-xs">
-          <div className="text-gray-600">t={point.time.toFixed(1)}s</div>
-          <div>
-            <span className="text-green-600">x: {point.x.toFixed(1)}m</span>
-            <span className="mx-1">|</span>
-            <span className="text-blue-600">y: {point.altitude.toFixed(1)}m</span>
-          </div>
-        </div>
-      );
-    }
-    return null;
-  };
+const dynamicsPlots = [
+  { key: 'thrust', title: '엔진 추력', unit: 'N', color: '#c65024' },
+  { key: 'degrees', title: '기체 피치각', unit: '°', color: '#4a61b0' },
+] as const
+
+export function SimulationChart({ data, results }: ChartProps) {
+  const [advanced, setAdvanced] = useState(false)
+  const stride = Math.ceil(data.length / 350)
+  const sampled = data.filter((point, i) =>
+    i % stride === 0 || i === data.length - 1 || point.phase !== data[i - 1]?.phase ||
+    point.time === results.apogeeTime || point.time === results.railExitTime || point.velocity === results.maxVelocity)
+  const horizontal = advanced ? 'wind' : 'x'
+  const ticks = horizontalAxis(data, horizontal)
+  const burn = data.filter(point => point.time <= results.params.burnTime)
+  if (!results.params.useCurve) {
+    // 연소 종료의 계단 모양을 보존한다.
+    burn.splice(-1, 0, { ...burn[burn.length - 1], thrust: results.params.thrust })
+  }
+  const end = results.deployment?.time ?? Infinity
+  const pitch = data.filter(point => point.time < end)
+  const pitchStride = Math.ceil(pitch.length / 450)
+  const rotation = pitch.filter((point, i) => i % pitchStride === 0 || i === pitch.length - 1 ||
+    point.time === results.railExitTime || point.time === results.params.burnTime)
+    .map(point => ({ ...point, degrees: point.pitch * 180 / Math.PI }))
 
   return (
-    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-      {/* 궤적 그래프 (x-y) */}
-      <div className="bg-white rounded-lg shadow-md p-4">
-        <h3 className="text-sm font-semibold text-gray-700 mb-3">
-          🎯 궤적 (x-y)
-        </h3>
-        <div className="w-full h-[176px]">
-          <ResponsiveContainer width="100%" height="100%" minWidth={200}>
-            <LineChart data={sampledData} margin={{ top: 5, right: 10, left: -5, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
-              <XAxis
-                dataKey="x"
-                tick={{ fontSize: 10 }}
-                tickFormatter={(v) => `${v.toFixed(0)}`}
-                label={{ value: 'x(m)', position: 'bottom', fontSize: 10, offset: -5 }}
-              />
-              <YAxis
-                dataKey="altitude"
-                tick={{ fontSize: 10 }}
-                tickFormatter={(v) => `${v.toFixed(0)}`}
-                width={35}
-                label={{ value: 'y(m)', angle: -90, position: 'insideLeft', fontSize: 10, offset: 10 }}
-              />
-              <Tooltip content={<TrajectoryTooltip />} />
-              <ReferenceLine x={0} stroke="#9ca3af" strokeWidth={1} />
-              <ReferenceLine y={0} stroke="#9ca3af" strokeWidth={1} />
-              <Line
-                type="monotone"
-                dataKey="altitude"
-                stroke="#10b981"
-                strokeWidth={2}
-                dot={false}
-                name="궤적"
-              />
-            </LineChart>
-          </ResponsiveContainer>
-        </div>
-        <p className="text-[10px] text-gray-400 mt-1 text-center">
-          {results ? `비거리: ${results.range.toFixed(1)}m` : ''}
-        </p>
-      </div>
-
-      {/* 고도-시간 그래프 */}
-      <div className="bg-white rounded-lg shadow-md p-4">
-        <h3 className="text-sm font-semibold text-gray-700 mb-3">
-          📈 고도 (m)
-        </h3>
-        <div className="w-full h-[176px]">
-          <ResponsiveContainer width="100%" height="100%" minWidth={200}>
-            <LineChart data={sampledData} margin={{ top: 5, right: 10, left: -10, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
-              <XAxis
-                dataKey="time"
-                tick={{ fontSize: 10 }}
-                tickFormatter={(v) => `${v.toFixed(0)}s`}
-              />
-              <YAxis
-                tick={{ fontSize: 10 }}
-                tickFormatter={(v) => `${v.toFixed(0)}`}
-                width={35}
-              />
-              <Tooltip content={<TimeTooltip />} />
-              {results && (
-                <ReferenceLine
-                  x={results.apogeeTime}
-                  stroke="#f97316"
-                  strokeDasharray="4 4"
-                  strokeWidth={1}
-                />
-              )}
-              <Line
-                type="monotone"
-                dataKey="altitude"
-                stroke="#2563eb"
-                strokeWidth={2}
-                dot={false}
-                name="고도"
-              />
-            </LineChart>
-          </ResponsiveContainer>
+    <section className="analysis-section" aria-label="비행 그래프">
+      <div className="section-title">
+        <h2>비행 분석</h2>
+        <div className="switch" role="group" aria-label="그래프 종류">
+          <button aria-pressed={!advanced} onClick={() => setAdvanced(false)}>궤적·고도·속력</button>
+          <button aria-pressed={advanced} onClick={() => setAdvanced(true)}>바람·추력·자세</button>
         </div>
       </div>
-
-      {/* 속도-시간 그래프 */}
-      <div className="bg-white rounded-lg shadow-md p-4">
-        <h3 className="text-sm font-semibold text-gray-700 mb-3">
-          📉 속도 (m/s)
-        </h3>
-        <div className="w-full h-[176px]">
-          <ResponsiveContainer width="100%" height="100%" minWidth={200}>
-            <LineChart data={sampledData} margin={{ top: 5, right: 10, left: -10, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
-              <XAxis
-                dataKey="time"
-                tick={{ fontSize: 10 }}
-                tickFormatter={(v) => `${v.toFixed(0)}s`}
-              />
-              <YAxis
-                tick={{ fontSize: 10 }}
-                tickFormatter={(v) => `${v.toFixed(0)}`}
-                width={35}
-              />
-              <Tooltip content={<TimeTooltip />} />
-              <ReferenceLine y={0} stroke="#9ca3af" strokeWidth={1} />
-              <Line
-                type="monotone"
-                dataKey="velocity"
-                stroke="#dc2626"
-                strokeWidth={2}
-                dot={false}
-                name="속도"
-              />
-            </LineChart>
-          </ResponsiveContainer>
-        </div>
-        <p className="text-[10px] text-gray-400 mt-1 text-right">
-          ↑상승 / ↓하강
-        </p>
+      <div className="plots">
+        <article className="panel">
+          <h2>{advanced ? '고도별 바람' : '비행 궤적'} <small>고도 (m)</small></h2>
+          <div className="plot">
+            <ResponsiveContainer initialDimension={{ width: 280, height: 170 }}>
+              <ScatterChart margin={margin}>
+                <CartesianGrid strokeDasharray="3 4" />
+                <XAxis type="number" dataKey={horizontal} ticks={ticks} domain={[ticks[0], ticks[ticks.length - 1]]}
+                  tickFormatter={tick} minTickGap={12} />
+                <YAxis type="number" dataKey="altitude" width={40} tickFormatter={tick} />
+                <ReferenceLine x={0} stroke="#8391a4" />
+                <Tooltip content={<PlotTooltip />} />
+                <Scatter data={sampled} line={{ stroke: '#087e70', strokeWidth: 2.2 }}
+                  shape={<circle r={5} fill="transparent" />} isAnimationActive={false} />
+              </ScatterChart>
+            </ResponsiveContainer>
+          </div>
+          <p className="hint">{advanced ? '수평풍 (m/s)' : '수평 위치 (m)'} · 오른쪽이 +</p>
+        </article>
+        {(advanced ? dynamicsPlots : timePlots).map(plot => {
+          const series = plot.key === 'thrust' ? burn : plot.key === 'degrees' ? rotation : sampled
+          return <article className="panel" key={plot.key}>
+            <h2>{plot.title} <small>{plot.unit}</small></h2>
+            <div className="plot">
+              <ResponsiveContainer initialDimension={{ width: 280, height: 170 }}>
+                <LineChart data={series} margin={margin}>
+                  <CartesianGrid strokeDasharray="3 4" />
+                  <XAxis type="number" dataKey="time" domain={[0, 'dataMax']} tickFormatter={tick} minTickGap={15} />
+                  <YAxis width={40} domain={plot.key === 'degrees' ? ['auto', 'auto'] : [0, 'auto']} tickFormatter={tick} />
+                  <Tooltip content={<PlotTooltip />} />
+                  {!advanced && <ReferenceLine x={results.apogeeTime} stroke="#a95515" strokeDasharray="4 3" />}
+                  {!advanced && results.deployment && <ReferenceLine x={results.deployment.time} stroke="#087e70" strokeDasharray="3 2" />}
+                  <Line dataKey={plot.key} name={plot.title} type="linear" stroke={plot.color}
+                    strokeWidth={2.2} dot={false} isAnimationActive={false} />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+            <p className="hint">시간 (초) · {plot.key === 'thrust' ? '점화부터 연소 종료까지' :
+              plot.key === 'degrees' ? (results.deployment ? '낙하산 전개 전까지' : '착지까지') :
+              <><span className="peak">정점</span>{results.deployment && <> · <span className="deployed">낙하산 전개</span></>}</>}</p>
+          </article>
+        })}
       </div>
-    </div>
-  );
+    </section>
+  )
 }
